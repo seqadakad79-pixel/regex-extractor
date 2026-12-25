@@ -41,8 +41,8 @@ table{width:100%;border-collapse:collapse;overflow:hidden}th,td{text-align:left;
 <input class="grow" id="url" type="url" placeholder="https://example.com" value="https://example.com">
 <button id="fetchBtn" type="button">Fetch &amp; Extract</button>
 </div>
-<p class="note"><strong>CORS note:</strong> Some websites block browser requests from other sites. If fetching fails, open the page source, paste its HTML below, or enter your own CORS proxy prefix. Nothing is uploaded by this page.</p>
-<label for="proxy">Optional CORS proxy prefix</label>
+<p class="note"><strong>Auto CORS fallback:</strong> If a website blocks direct browser requests, this page automatically tries public CORS proxies (AllOrigins, CodeTabs, corsproxy.io) one by one. The URL you enter is sent to that proxy, so do not use it for private or logged-in pages — paste HTML below instead for those.</p>
+<label for="proxy">Optional own CORS proxy prefix (tried first)</label>
 <input id="proxy" type="text" placeholder="https://your-proxy.example/?url=">
 <label for="html">Or paste HTML</label>
 <textarea id="html" placeholder="Paste page HTML here, then choose Extract Pasted HTML"></textarea>
@@ -146,19 +146,51 @@ function finish(html,baseUrl,source){
  const total=Object.values(lastData).reduce((n,v)=>n+v.length,0);
  setStatus(`Done — ${total} result(s) extracted from ${source}.`,'ok');
 }
+const PROXIES=[
+ {name:'AllOrigins',make:u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u)},
+ {name:'CodeTabs',make:u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)},
+ {name:'corsproxy.io',make:u=>'https://corsproxy.io/?url='+encodeURIComponent(u)},
+ {name:'cors.eu.org',make:u=>'https://cors.eu.org/'+u},
+ {name:'AllOrigins (get)',make:u=>'https://api.allorigins.win/get?url='+encodeURIComponent(u),json:true}
+];
+async function fetchWithTimeout(target,ms=15000){
+ const ctrl=new AbortController();
+ const timer=setTimeout(()=>ctrl.abort(),ms);
+ try{return await fetch(target,{signal:ctrl.signal,redirect:'follow'})}
+ finally{clearTimeout(timer)}
+}
+async function tryFetch(target,json){
+ const response=await fetchWithTimeout(target);
+ if(!response.ok)throw new Error('HTTP '+response.status);
+ let text=await response.text();
+ if(json){
+  try{text=JSON.parse(text).contents||''}catch{throw new Error('Bad proxy response')}
+ }
+ if(!text||text.trim().length<50)throw new Error('Empty response');
+ return text;
+}
 async function fetchAndExtract(){
- const url=document.querySelector('#url').value.trim();
+ let url=document.querySelector('#url').value.trim();
  const proxy=document.querySelector('#proxy').value.trim();
  if(!url){setStatus('Enter a website URL first.','err');return}
+ if(!/^https?:\/\//i.test(url))url='https://'+url;
  const btn=document.querySelector('#fetchBtn');btn.disabled=true;btn.textContent='Fetching…';
- setStatus('Fetching website…');
+ const attempts=[];
+ if(proxy)attempts.push({name:'your proxy',target:proxy+encodeURIComponent(url)});
+ attempts.push({name:'direct',target:url});
+ for(const p of PROXIES)attempts.push({name:p.name,target:p.make(url),json:p.json});
+ const errors=[];
  try{
-  const target=proxy?proxy+encodeURIComponent(url):url;
-  const response=await fetch(target);
-  if(!response.ok)throw new Error('HTTP '+response.status);
-  finish(await response.text(),url,url);
- }catch(e){
-  setStatus('Could not fetch this website. It may block cross-site browser requests (CORS). Paste its HTML below or add your own CORS proxy prefix.\n\n'+e.message,'err');
+  for(let i=0;i<attempts.length;i++){
+   const a=attempts[i];
+   setStatus(`Fetching website… trying ${a.name} (${i+1}/${attempts.length})`);
+   try{
+    const html=await tryFetch(a.target,a.json);
+    finish(html,url,url+' via '+a.name);
+    return;
+   }catch(e){errors.push(a.name+': '+(e.name==='AbortError'?'timeout':e.message))}
+  }
+  setStatus('Could not fetch this website through direct connection or any public CORS proxy. Paste its HTML below instead.\n\n'+errors.join('\n'),'err');
  }finally{btn.disabled=false;btn.textContent='Fetch & Extract'}
 }
 function download(name,content,type){
