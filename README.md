@@ -2,6 +2,8 @@
 
 ওয়েবসাইট থেকে Regex দিয়ে নির্দিষ্ট তথ্য বের করার টুল।
 
+**Live web version:** https://seqadakad79-pixel.github.io/regex-extractor/
+
 ## ব্যবহার
 ```
 python3 extractor.py https://example.com
